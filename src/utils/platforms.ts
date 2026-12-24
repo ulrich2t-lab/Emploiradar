@@ -269,6 +269,66 @@ export const JOB_PLATFORMS: JobPlatform[] = [
       return `https://remoteok.com/remote-${q}-jobs`;
     },
   },
+  {
+    id: 'remotive',
+    name: 'Remotive',
+    region: 'Télétravail',
+    domain: 'remotive.com',
+    buildSearchUrl: (c) => {
+      const q = encodeURIComponent(buildQuery(c));
+      return `https://remotive.com/remote-jobs${q ? `?search=${q}` : ''}`;
+    },
+  },
+  {
+    id: 'arbeitnow',
+    name: 'Arbeitnow',
+    region: 'France / Europe',
+    domain: 'arbeitnow.com',
+    buildSearchUrl: (c) => {
+      const q = encodeURIComponent(buildQuery(c));
+      return `https://www.arbeitnow.com/jobs${q ? `?search=${q}` : ''}`;
+    },
+  },
+  {
+    id: 'jobicy',
+    name: 'Jobicy',
+    region: 'Télétravail',
+    domain: 'jobicy.com',
+    buildSearchUrl: (c) => {
+      const q = encodeURIComponent(buildQuery(c));
+      return `https://jobicy.com/jobs${q ? `?search=${q}` : ''}`;
+    },
+  },
+  {
+    id: 'himalayas',
+    name: 'Himalayas',
+    region: 'Télétravail',
+    domain: 'himalayas.app',
+    buildSearchUrl: (c) => {
+      const q = encodeURIComponent(buildQuery(c));
+      return `https://himalayas.app/jobs${q ? `?q=${q}` : ''}`;
+    },
+  },
+  {
+    id: 'workingnomads',
+    name: 'Working Nomads',
+    region: 'Télétravail',
+    domain: 'workingnomads.com',
+    buildSearchUrl: (c) => {
+      const q = encodeURIComponent(buildQuery(c));
+      return `https://www.workingnomads.com/jobs${q ? `?q=${q}` : ''}`;
+    },
+  },
+  {
+    id: 'devitjobs',
+    name: 'DevITjobs UK',
+    region: 'France / Europe',
+    domain: 'devitjobs.uk',
+    buildSearchUrl: (c) => {
+      const q = encodeURIComponent(buildQuery(c));
+      return `https://devitjobs.uk/jobs${q ? `/all/all/${q}` : ''}`;
+    },
+  },
 ];
 
 export const TRUSTED_DOMAINS: string[] = [
@@ -300,6 +360,9 @@ export const TRUSTED_DOMAINS: string[] = [
   'stepstone.fr',
   'cadremploi.fr',
   'meteojob.com',
+  'pinpointhq.com',
+  'jobvite.com',
+  'applytojob.com',
 ];
 
 export function getPlatformsForRegion(region?: PlatformRegion): JobPlatform[] {

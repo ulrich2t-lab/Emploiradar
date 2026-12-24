@@ -678,9 +678,9 @@ export default function SearchView({
               Centralisez les offres publiées sur le web en une seule recherche.
             </h2>
             <p className="mt-4 text-sm lg:text-base text-slate-600 leading-relaxed max-w-lg">
-              Lancez une recherche par poste et par ville pour parcourir les annonces récentes issues
-              de LinkedIn, Indeed, Welcome to the Jungle, France Travail et des portails régionaux.
-              Enregistrez vos critères en alertes et suivez chaque candidature au même endroit.
+              Lancez une recherche par poste, secteur ou ville pour comparer en direct les offres
+              de Remotive, Arbeitnow, Jobicy, RemoteOK, We Work Remotely, Himalayas, Working Nomads
+              et DevITjobs, avec accès direct vers LinkedIn, Indeed et les portails régionaux.
             </p>
             <div className="mt-8 grid grid-cols-1 sm:grid-cols-3 gap-6 pt-6 border-t border-slate-100">
               <div>
@@ -1135,7 +1135,7 @@ export default function SearchView({
           {sources.length > 0 && (
             <section className="pt-6 border-t border-slate-200">
               <h3 className="text-xs font-semibold text-slate-500 mb-3">
-                Sources web consultées ({sources.length})
+                Sources en direct interrogées ({sources.length})
               </h3>
               <ul className="flex flex-wrap gap-x-6 gap-y-2 text-xs">
                 {sources.map((src) => (

@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
 import {GoogleGenAI} from '@google/genai';
+import {searchPublicJobBoards} from './serverJobSources.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -221,7 +222,9 @@ interface CachedSearchEntry {
 }
 
 const SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
+const GEMINI_COOLDOWN_MS = 15 * 60 * 1000;
 const searchCache = new Map<string, CachedSearchEntry>();
+let geminiGroundingCooldownUntil = 0;
 
 function buildSearchCacheKey(parts: Record<string, string | string[]>): string {
   return JSON.stringify(parts);
@@ -302,13 +305,6 @@ async function startServer() {
 
   app.post('/api/jobs/search', async (req: Request, res: Response) => {
     try {
-      if (!process.env.GEMINI_API_KEY) {
-        res.status(503).json({
-          error: "La clé d'API n'est pas configurée sur le serveur.",
-        });
-        return;
-      }
-
       const role = clampString(req.body?.role, 120);
       const location = clampString(req.body?.location, 100);
       const contract = clampString(req.body?.contract, 40);
@@ -321,12 +317,79 @@ async function startServer() {
       const postedWithin = clampString(req.body?.postedWithin, 20);
       const salaryMin = clampString(req.body?.salaryMin, 60);
       const requestedPlatforms = Array.isArray(req.body?.platforms)
-        ? req.body.platforms.map((p: unknown) => clampString(p, 50)).filter(Boolean).slice(0, 20)
+        ? req.body.platforms.map((p: unknown) => clampString(p, 50)).filter(Boolean).slice(0, 30)
         : [];
 
       if (!role && !keywords && (!sector || sector === 'Tous') && !location) {
         res.status(400).json({
           error: 'Indiquez au moins un poste, un secteur, des mots-clés ou un lieu.',
+        });
+        return;
+      }
+
+      const cacheKey = buildSearchCacheKey({
+        role: role.toLowerCase(),
+        location: location.toLowerCase(),
+        contract,
+        workMode,
+        experience,
+        keywords: keywords.toLowerCase(),
+        region,
+        sector,
+        radius,
+        postedWithin,
+        salaryMin: salaryMin.toLowerCase(),
+        platforms: [...requestedPlatforms].sort(),
+      });
+
+      const cached = searchCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        res.json(cached.payload);
+        return;
+      }
+
+      // 1. Primary live engine: 8 free public job APIs / RSS feeds (fast, zero Gemini quota)
+      const publicResult = await searchPublicJobBoards({
+        role,
+        location,
+        contract,
+        workMode,
+        experience,
+        keywords,
+        region,
+        sector,
+        radius,
+        postedWithin,
+        salaryMin,
+        platforms: requestedPlatforms,
+      });
+
+      if (publicResult.jobs.length > 0) {
+        const payload = {
+          jobs: publicResult.jobs,
+          sources: publicResult.sources,
+          summary: publicResult.summary,
+          searchedAt: publicResult.searchedAt,
+        };
+        if (searchCache.size > 50) {
+          const oldestKey = searchCache.keys().next().value;
+          if (oldestKey) searchCache.delete(oldestKey);
+        }
+        searchCache.set(cacheKey, {
+          expiresAt: Date.now() + SEARCH_CACHE_TTL_MS,
+          payload,
+        });
+        res.json(payload);
+        return;
+      }
+
+      // 2. Fallback: Gemini Google Search Grounding only if configured and not cooling down from 429
+      if (!process.env.GEMINI_API_KEY || Date.now() < geminiGroundingCooldownUntil) {
+        res.json({
+          jobs: [],
+          sources: publicResult.sources,
+          summary: publicResult.summary,
+          searchedAt: publicResult.searchedAt,
         });
         return;
       }
@@ -426,27 +489,6 @@ async function startServer() {
         `Essaie de fournir entre 12 et 15 offres pertinentes réparties sur le maximum de plateformes différentes.`,
       ].join('\n');
 
-      const cacheKey = buildSearchCacheKey({
-        role: role.toLowerCase(),
-        location: location.toLowerCase(),
-        contract,
-        workMode,
-        experience,
-        keywords: keywords.toLowerCase(),
-        region,
-        sector,
-        radius,
-        postedWithin,
-        salaryMin: salaryMin.toLowerCase(),
-        platforms: [...requestedPlatforms].sort(),
-      });
-
-      const cached = searchCache.get(cacheKey);
-      if (cached && cached.expiresAt > Date.now()) {
-        res.json(cached.payload);
-        return;
-      }
-
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
         input: prompt,
@@ -512,6 +554,9 @@ async function startServer() {
 
       res.json(payload);
     } catch (err) {
+      if (extractErrorStatus(err) === 429) {
+        geminiGroundingCooldownUntil = Date.now() + GEMINI_COOLDOWN_MS;
+      }
       console.warn('Job search warning:', formatLogError(err));
       const {status, message} = getGeminiErrorMessage(err);
       res.status(status).json({error: message});
