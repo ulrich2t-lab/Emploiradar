@@ -42,6 +42,7 @@ import {
   findCrossPostedGroups,
 } from '../utils/platformComparison.ts';
 import {getPlatformsForRegion, PLATFORM_REGIONS} from '../utils/platforms.ts';
+import {locateUserWithFallback} from '../utils/locateUser.ts';
 import JobDetailPanel from './JobDetailPanel.tsx';
 import PlatformComparisonView from './PlatformComparisonView.tsx';
 
@@ -295,71 +296,36 @@ export default function SearchView({
     void onSearch(next);
   };
 
-  const handleLocateMe = () => {
-    if (!navigator.geolocation) {
-      setLocationError("La géolocalisation n'est pas prise en charge par ce navigateur.");
-      return;
-    }
+  const handleLocateMe = async () => {
     setLocating(true);
     setLocationError(null);
     setLocationNote(null);
-
-    navigator.geolocation.getCurrentPosition(
-      async (position) => {
-        try {
-          const response = await fetch('/api/location/reverse', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-              lat: position.coords.latitude,
-              lon: position.coords.longitude,
-            }),
-          });
-          const data = await response.json();
-          if (!response.ok) {
-            throw new Error(data?.error || 'Impossible de reconnaître votre ville.');
-          }
-          const nextRegion: PlatformRegion =
-            data.suggestedRegion === 'Afrique' ||
-            data.suggestedRegion === 'France / Europe' ||
-            data.suggestedRegion === 'International'
-              ? data.suggestedRegion
-              : 'Toutes';
-          const nextCriteria: SearchCriteria = {
-            ...criteria,
-            location: data.label,
-            region: nextRegion,
-            radius: criteria.radius ?? '+25 km',
-          };
-          onChangeCriteria(nextCriteria);
-          setLocationNote(`Position appliquée : ${data.label}`);
-          setSelectedJobId(null);
-          setSelectedSource('Toutes');
-          void onSearch(nextCriteria);
-        } catch (err) {
-          setLocationError(
-            err instanceof Error
-              ? err.message
-              : 'Impossible de déterminer votre localisation.',
-          );
-        } finally {
-          setLocating(false);
-        }
-      },
-      (geoErr) => {
-        setLocating(false);
-        if (geoErr.code === geoErr.PERMISSION_DENIED) {
-          setLocationError(
-            "Autorisation de localisation refusée. Vous pouvez saisir votre ville manuellement.",
-          );
-        } else {
-          setLocationError(
-            "Position indisponible pour le moment. Saisissez votre ville manuellement.",
-          );
-        }
-      },
-      {enableHighAccuracy: false, timeout: 10000, maximumAge: 300000},
-    );
+    try {
+      const located = await locateUserWithFallback();
+      const nextCriteria: SearchCriteria = {
+        ...criteria,
+        location: located.label,
+        region: located.suggestedRegion,
+        radius: criteria.radius ?? '+25 km',
+      };
+      onChangeCriteria(nextCriteria);
+      setLocationNote(
+        located.source === 'gps'
+          ? `Position GPS détectée : ${located.label}`
+          : `Position approximative détectée via votre réseau : ${located.label} (modifiable)`,
+      );
+      setSelectedJobId(null);
+      setSelectedSource('Toutes');
+      void onSearch(nextCriteria);
+    } catch (err) {
+      setLocationError(
+        err instanceof Error
+          ? err.message
+          : 'Position indisponible pour le moment. Saisissez votre ville manuellement.',
+      );
+    } finally {
+      setLocating(false);
+    }
   };
 
   const hasSearched = searchedAt !== null || loading || error !== null;

@@ -1,5 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Menu, Plus} from 'lucide-react';
+import {Globe, Menu, Plus} from 'lucide-react';
+import {useLanguage} from './i18n/LanguageContext.tsx';
+import {SUPPORTED_LANGUAGES, type AppLanguageCode} from './i18n/translations.ts';
 import AlertModal from './components/AlertModal.tsx';
 import AlertsView from './components/AlertsView.tsx';
 import ApplicationsView from './components/ApplicationsView.tsx';
@@ -34,14 +36,6 @@ import {
   saveProfile,
 } from './utils/storage.ts';
 import {getPlatformsForRegion} from './utils/platforms.ts';
-
-const SECTION_TITLES: Record<NavSection, string> = {
-  search: 'Recherche d’emploi',
-  trainings: 'Formations disponibles',
-  alerts: 'Alertes automatiques',
-  applications: 'Suivi des candidatures',
-  profile: 'Mon profil',
-};
 
 const EMPTY_TRAINING_CRITERIA: TrainingSearchCriteria = {
   query: '',
@@ -115,8 +109,17 @@ async function fetchTrainingsFromServer(
 }
 
 export default function App() {
+  const {lang, setLang, t} = useLanguage();
   const [section, setSection] = useState<NavSection>('search');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const sectionTitles: Record<NavSection, string> = {
+    search: t.titleSearch,
+    trainings: t.titleTrainings,
+    alerts: t.titleAlerts,
+    applications: t.titleApplications,
+    profile: t.titleProfile,
+  };
 
   const [profile, setProfile] = useState<CandidateProfile>(() => loadProfile());
   const [alerts, setAlerts] = useState<SavedAlert[]>(() => loadAlerts());
@@ -480,30 +483,49 @@ export default function App() {
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
 
-      <div className="lg:pl-64 flex flex-col min-h-screen">
-        <header className="sticky top-0 z-20 h-16 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between gap-4">
+      <div className="lg:ps-64 flex flex-col min-h-screen">
+        <header className="sticky top-0 z-20 h-16 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-md cursor-pointer"
-              aria-label="Ouvrir le menu"
+              aria-label={t.openMenu}
             >
               <Menu className="h-5 w-5" />
             </button>
             <h1 className="font-display text-lg font-semibold text-slate-900 truncate">
-              {SECTION_TITLES[section]}
+              {sectionTitles[section]}
             </h1>
           </div>
 
-          <button
-            type="button"
-            onClick={() => openNewAlertModal(section === 'search' ? criteria : undefined)}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Plus className="h-4 w-4" />
-            Nouvelle alerte
-          </button>
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <div className="relative flex items-center">
+              <Globe className="h-4 w-4 text-slate-500 absolute left-2.5 pointer-events-none" />
+              <select
+                value={lang}
+                onChange={(e) => setLang(e.target.value as AppLanguageCode)}
+                aria-label={t.translateTooltip}
+                title={t.translateTooltip}
+                className="h-9 pl-8 pr-2.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
+              >
+                {SUPPORTED_LANGUAGES.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => openNewAlertModal(section === 'search' ? criteria : undefined)}
+              className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-4 w-4" />
+              <span className="hidden sm:inline">{t.newAlert}</span>
+            </button>
+          </div>
         </header>
 
         <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-8 py-8">

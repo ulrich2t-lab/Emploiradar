@@ -69,7 +69,7 @@ interface CacheEntry {
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 8500;
-const MAX_RETURNED = 48;
+const MAX_RETURNED = 60;
 const MAX_PER_SOURCE = 12;
 
 const cache = new Map<string, CacheEntry>();
@@ -238,6 +238,39 @@ async function fetchJson(url: string): Promise<unknown> {
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
+}
+
+async function fetchText(url: string): Promise<string> {
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent': 'EmploiRadar/1.0 (+https://emploiradar.app)',
+      Accept: 'application/xml, text/xml, */*;q=0.8',
+    },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
+}
+
+function titleCaseFrench(slug: string): string {
+  const cleaned = slug
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned
+    .split(' ')
+    .map((w, i) => {
+      const lower = w.toLowerCase();
+      if (['psc1', 'pse1', 'pse2', 'pse', 'bnssa', 'sst', 'afgsu', 'afgsu1', 'afgsu2', 'deaes', 'idec', 'smms', 'vae', 'rh', 'msf', 'onu', 'oms', 'who', 'mdro'].includes(lower)) {
+        return lower.toUpperCase();
+      }
+      if (i > 0 && ['de', 'du', 'des', 'la', 'le', 'les', 'et', 'en', 'au', 'aux', 'a', 'ou', 'pour', 'par', 'sur'].includes(lower)) {
+        return lower;
+      }
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    })
+    .join(' ');
 }
 
 async function cachedFetch(key: string, loader: () => Promise<RawTraining[]>): Promise<RawTraining[]> {
@@ -554,11 +587,10 @@ async function loadMitOpen(query: string, onlyInPerson: boolean): Promise<RawTra
   });
 }
 
-async function loadCoursera(query: string): Promise<RawTraining[]> {
-  const q = query.trim().slice(0, 60) || 'management';
-  const key = `coursera:${q.toLowerCase()}`;
-  return cachedFetch(key, async () => {
-    const endpoint = `https://api.coursera.org/api/courses.v1?q=search&query=${encodeURIComponent(q)}&limit=36&fields=name,slug,description,primaryLanguages,domainTypes,workload`;
+async function loadCoursera(): Promise<RawTraining[]> {
+  return cachedFetch('coursera_catalog', async () => {
+    const endpoint =
+      'https://api.coursera.org/api/courses.v1?limit=100&fields=name,slug,description,primaryLanguages,domainTypes,workload';
     const data = (await fetchJson(endpoint)) as {
       elements?: Array<Record<string, unknown>>;
     };
@@ -603,6 +635,447 @@ async function loadCoursera(query: string): Promise<RawTraining[]> {
         rawText: normalizeText(`${title} ${domains} ${summary} coursera international`),
       });
     }
+    return results;
+  });
+}
+
+const KNOWN_FR_CITIES = [
+  'lyon', 'paris', 'marseille', 'toulouse', 'bordeaux', 'lille', 'rennes', 'nantes',
+  'strasbourg', 'nice', 'montpellier', 'grenoble', 'albi', 'alencon', 'valence',
+  'bethune', 'gueret', 'moulins', 'vesoul', 'caen', 'mondeville', 'la-rochelle',
+  'saint-etienne', 'grabels', 'brignoles', 'ollioules', 'bois-guillaume', 'luneville',
+  'lons-le-saunier', 'chambray-les-tours', 'beaumont-de-lomagne', 'polynesie',
+  'angers', 'tours', 'reims', 'dijon', 'metz', 'nancy', 'brest', 'clermont-ferrand',
+  'toulon', 'orleans', 'rouen', 'poitiers', 'limoges', 'besancon', 'pau', 'bayonne',
+  'avignon', 'nimes', 'perpignan', 'amiens', 'mulhouse', 'quimper', 'dunkerque',
+  'bourges', 'troyes', 'colmar', 'annecy', 'chambery', 'saint-brieuc', 'lorient',
+];
+
+function extractCityFromSlug(slug: string): string | null {
+  for (const city of KNOWN_FR_CITIES) {
+    if (slug.endsWith(`-${city}`)) {
+      return titleCaseFrench(city);
+    }
+  }
+  const parts = slug.split('-');
+  const last = parts[parts.length - 1];
+  if (last && last.length >= 4 && !/^(psc1|pse1|pse2|sst|afgsu1|afgsu2|ips|vae|deaes|idec|smms|\d+)$/i.test(last)) {
+    return titleCaseFrench(last);
+  }
+  return null;
+}
+
+async function loadCroixRouge(): Promise<RawTraining[]> {
+  return cachedFetch('croix_rouge_fr', async () => {
+    const [publicXml, proXml] = await Promise.all([
+      fetchText('https://www.croix-rouge.fr/sitemap-formations.xml').catch(() => ''),
+      fetchText('https://www.croix-rouge.fr/sitemap-formations-professionnelles.xml').catch(() => ''),
+    ]);
+    const results: RawTraining[] = [];
+
+    const pubLocs = (publicXml.match(/<loc>([^<]+)<\/loc>/g) ?? []).map((m) =>
+      m.replace(/<\/?loc>/g, '').trim(),
+    );
+    for (const rawUrl of pubLocs) {
+      const url = sanitizeHttpUrl(rawUrl);
+      if (!url) continue;
+      const slug = rawUrl.split('/').filter(Boolean).pop() ?? '';
+      if (!slug || slug === 'formation') continue;
+      const title = titleCaseFrench(slug);
+      results.push({
+        title,
+        provider: 'Croix-Rouge française',
+        providerUrl: 'https://www.croix-rouge.fr/formations',
+        institution: 'Croix-Rouge française',
+        mode: 'Physique',
+        country: 'France',
+        location: 'Centres Croix-Rouge (France)',
+        domain: 'Santé, Médical & Pharmacie',
+        costLabel: 'Variable selon centre',
+        isFree: false,
+        level: 'Grand public / Secourisme',
+        language: 'FR',
+        startAtMs: null,
+        deadlineAtMs: null,
+        certification: true,
+        summary: `Formation officielle aux premiers secours et à l’urgence dispensée dans les unités locales de la Croix-Rouge française : ${title}.`,
+        url,
+        rawText: normalizeText(`croix rouge croix-rouge secourisme premiers secours ${title} france sante humanitaire`),
+      });
+    }
+
+    const proLocs = (proXml.match(/<loc>([^<]+)<\/loc>/g) ?? []).map((m) =>
+      m.replace(/<\/?loc>/g, '').trim(),
+    );
+    // Spread evenly across the 553 professional trainings for rich city + job diversity
+    const step = proLocs.length > 60 ? Math.floor(proLocs.length / 60) : 1;
+    for (let i = 0; i < proLocs.length; i += step) {
+      const rawUrl = proLocs[i];
+      const url = sanitizeHttpUrl(rawUrl);
+      if (!url) continue;
+      const slug = rawUrl.split('/').filter(Boolean).pop() ?? '';
+      if (!slug) continue;
+      const isOnline = slug.includes('distanciel') || slug.includes('e-learning');
+      const city = extractCityFromSlug(slug);
+      const title = titleCaseFrench(slug);
+      const location = isOnline
+        ? city
+          ? `À distance (antenne ${city})`
+          : 'À distance (France)'
+        : city || 'Institut Croix-Rouge (France)';
+      results.push({
+        title,
+        provider: 'Croix-Rouge française',
+        providerUrl: 'https://www.croix-rouge.fr/formations',
+        institution: 'Croix-Rouge Compétence',
+        mode: isOnline ? 'En ligne' : 'Physique',
+        country: 'France',
+        location,
+        domain: inferSectorLabel(`${title} sante medical social`),
+        costLabel: 'Finançable / Alternance',
+        isFree: false,
+        level: 'Professionnel / Diplômant',
+        language: 'FR',
+        startAtMs: null,
+        deadlineAtMs: null,
+        certification: true,
+        summary: `Formation professionnelle diplômante santé & social proposée par Croix-Rouge Compétence (${location}).`,
+        url,
+        rawText: normalizeText(`croix rouge croix-rouge competence ${title} ${location} france sante social humanitaire`),
+      });
+    }
+
+    return results;
+  });
+}
+
+const MSF_COUNTRY_MAP: Record<string, string> = {
+  ethiopia: 'Éthiopie',
+  afghanistan: 'Afghanistan',
+  bangladesh: 'Bangladesh',
+  india: 'Inde',
+  uganda: 'Ouganda',
+  syria: 'Syrie',
+  libya: 'Libye',
+  libye: 'Libye',
+  mexico: 'Mexique',
+  sudan: 'Soudan',
+  cameroon: 'Cameroun',
+  pakistan: 'Pakistan',
+  papuanewguinea: 'Papouasie-Nouvelle-Guinée',
+  lebanon: 'Liban',
+  armenie: 'Arménie',
+  egypt: 'Égypte',
+  kenya: 'Kenya',
+  mozambique: 'Mozambique',
+  somalia: 'Somalie',
+  nigeria: 'Nigeria',
+  niger: 'Niger',
+  mali: 'Mali',
+  chad: 'Tchad',
+  tchad: 'Tchad',
+  haiti: 'Haïti',
+  yemen: 'Yémen',
+  southsudan: 'Soudan du Sud',
+  sierraleone: 'Sierra Leone',
+  drc: 'RD Congo',
+  rdc: 'RD Congo',
+  car: 'Centrafrique',
+};
+
+const MSF_PROGRAM_LABELS: Array<[RegExp, string, string]> = [
+  [/nursing-maternity-care\/maternity-clinical-care/i, 'Soins cliniques de maternité (MSF Academy)', 'Physique'],
+  [/nursing-maternity-care\/basic-clinical-nursing-care/i, 'Soins infirmiers cliniques de base (MSF Academy)', 'Physique'],
+  [/nursing-maternity-care\/specialised-nursing-care/i, 'Soins infirmiers spécialisés (MSF Academy)', 'Physique'],
+  [/targeted-scholarship-programmes/i, 'Programmes de bourses de formation infirmière et obstétricale', 'Hybride'],
+  [/antimicrobial-resistance/i, 'Résistance aux antimicrobiens (AMR) — MSF Academy', 'Hybride'],
+  [/infectious-diseases/i, 'Prise en charge des maladies infectieuses — MSF Academy', 'Hybride'],
+  [/medical-humanitarian-leadership/i, 'Leadership médical humanitaire — MSF Academy', 'Hybride'],
+  [/outpatient-care/i, 'Soins ambulatoires et consultations (OPD) — MSF Academy', 'Physique'],
+  [/mdro-outbreak-management/i, 'Gestion des épidémies et bactéries multirésistantes (MDRO)', 'En ligne'],
+  [/o2-therapy/i, 'Oxygénothérapie clinique — Ressource de formation MSF', 'En ligne'],
+  [/e-learning-activities/i, 'Activités de formation en ligne — MSF Academy', 'En ligne'],
+  [/calculation-book/i, 'Calculs de doses et soins cliniques — MSF Academy', 'En ligne'],
+];
+
+async function loadMsfAcademy(): Promise<RawTraining[]> {
+  return cachedFetch('msf_academy', async () => {
+    const [pagesXml, countriesXml] = await Promise.all([
+      fetchText('https://academy.msf.org/page-sitemap.xml').catch(() => ''),
+      fetchText('https://academy.msf.org/country-sitemap.xml').catch(() => ''),
+    ]);
+    const results: RawTraining[] = [];
+    const seen = new Set<string>();
+
+    const pageLocs = (pagesXml.match(/<loc>([^<]+)<\/loc>/g) ?? []).map((m) =>
+      m.replace(/<\/?loc>/g, '').trim(),
+    );
+    // Prefer French pages when available
+    const orderedPages = [
+      ...pageLocs.filter((u) => u.includes('/fr/')),
+      ...pageLocs.filter((u) => !u.includes('/fr/')),
+    ];
+
+    for (const rawUrl of orderedPages) {
+      const url = sanitizeHttpUrl(rawUrl);
+      if (!url) continue;
+      for (const [re, label, modeStr] of MSF_PROGRAM_LABELS) {
+        if (re.test(url) && !seen.has(label)) {
+          seen.add(label);
+          const mode = modeStr as 'En ligne' | 'Physique' | 'Hybride';
+          results.push({
+            title: label,
+            provider: 'MSF Academy',
+            providerUrl: 'https://academy.msf.org/fr/',
+            institution: 'Médecins Sans Frontières (MSF)',
+            mode,
+            country: 'International',
+            location: mode === 'En ligne' ? 'En ligne (International)' : 'Terrains MSF (Afrique, Asie, Moyen-Orient)',
+            domain: 'ONG, Humanitaire & International',
+            costLabel: 'Programme humanitaire / Équipes MSF',
+            isFree: true,
+            level: 'Professionnels de santé & humanitaires',
+            language: url.includes('/fr/') ? 'FR' : 'EN / FR',
+            startAtMs: null,
+            deadlineAtMs: null,
+            certification: true,
+            summary: `Parcours officiel de la MSF Academy for Healthcare (Médecins Sans Frontières) dédié au renforcement des compétences cliniques et humanitaires.`,
+            url,
+            rawText: normalizeText(`msf medecins sans frontieres academy healthcare ${label} sante humanitaire ong`),
+          });
+        }
+      }
+    }
+
+    const countryLocs = (countriesXml.match(/<loc>([^<]+)<\/loc>/g) ?? []).map((m) =>
+      m.replace(/<\/?loc>/g, '').trim(),
+    );
+    const orderedCountries = [
+      ...countryLocs.filter((u) => u.includes('/fr/')),
+      ...countryLocs.filter((u) => !u.includes('/fr/')),
+    ];
+    for (const rawUrl of orderedCountries) {
+      const url = sanitizeHttpUrl(rawUrl);
+      if (!url) continue;
+      const slug = (rawUrl.split('/').filter(Boolean).pop() ?? '').toLowerCase();
+      if (!slug || seen.has(`country:${slug}`)) continue;
+      const frCountry = MSF_COUNTRY_MAP[slug] || titleCaseFrench(slug);
+      seen.add(`country:${slug}`);
+      results.push({
+        title: `Formations médicales MSF Academy — ${frCountry}`,
+        provider: 'MSF Academy',
+        providerUrl: 'https://academy.msf.org/fr/',
+        institution: 'Médecins Sans Frontières (MSF)',
+        mode: 'Physique',
+        country: frCountry,
+        location: `${frCountry} (Sur le terrain)`,
+        domain: 'ONG, Humanitaire & International',
+        costLabel: 'Programme terrain MSF',
+        isFree: true,
+        level: 'Soignants & équipes locales',
+        language: url.includes('/fr/') ? 'FR' : 'EN',
+        startAtMs: null,
+        deadlineAtMs: null,
+        certification: true,
+        summary: `Programmes de formation médicale et clinique déployés par Médecins Sans Frontières (MSF Academy) en ${frCountry}.`,
+        url,
+        rawText: normalizeText(`msf medecins sans frontieres academy ${frCountry} sante humanitaire ong terrain`),
+      });
+    }
+
+    return results;
+  });
+}
+
+async function loadBioforce(): Promise<RawTraining[]> {
+  return cachedFetch('bioforce_humanitaire', async () => {
+    const xml = await fetchText('https://www.bioforce.org/formation-sitemap.xml');
+    const locs = (xml.match(/<loc>([^<]+)<\/loc>/g) ?? []).map((m) =>
+      m.replace(/<\/?loc>/g, '').trim(),
+    );
+    const results: RawTraining[] = [];
+    for (const rawUrl of locs) {
+      const url = sanitizeHttpUrl(rawUrl);
+      if (!url) continue;
+      const slug = rawUrl.split('/').filter(Boolean).pop() ?? '';
+      if (
+        !slug ||
+        slug.includes('demandez-un-diagnostic') ||
+        slug.includes('construisons-ensemble') ||
+        slug.includes('request-an-organisational')
+      ) {
+        continue;
+      }
+      const isEn = url.includes('/en/formation/');
+      const isOnline = slug.includes('e-learning') || slug.includes('a-distance');
+      const isVae = slug.includes('vae');
+      const title = titleCaseFrench(slug).slice(0, 140);
+      const mode: 'En ligne' | 'Physique' | 'Hybride' = isOnline
+        ? 'En ligne'
+        : isVae
+          ? 'Hybride'
+          : 'Physique';
+      results.push({
+        title,
+        provider: 'Institut Bioforce',
+        providerUrl: 'https://www.bioforce.org',
+        institution: 'Institut Bioforce (Partenaire MSF, Croix-Rouge, ACF)',
+        mode,
+        country: isOnline ? 'International' : 'France',
+        location: isOnline
+          ? 'En ligne (International)'
+          : 'Lyon (France) & Dakar (Sénégal)',
+        domain: 'ONG, Humanitaire & International',
+        costLabel: 'Finançable / Bourses disponibles',
+        isFree: false,
+        level: 'Professionnel / Métiers humanitaires',
+        language: isEn ? 'EN' : 'FR',
+        startAtMs: null,
+        deadlineAtMs: null,
+        certification: true,
+        summary: `Formation reconnue aux métiers de l’humanitaire (logistique, RH, finances, coordination, santé) dispensée par l’Institut Bioforce.`,
+        url,
+        rawText: normalizeText(`bioforce humanitaire ong msf croix rouge acf ${title} lyon dakar senegal france`),
+      });
+    }
+    return results;
+  });
+}
+
+async function loadWhoEvents(): Promise<RawTraining[]> {
+  return cachedFetch('who_oms_events', async () => {
+    const endpoint =
+      'https://www.who.int/api/hubs/events?sf_provider=OpenAccessDataProvider&$top=25&$orderby=PublicationDate%20desc';
+    const data = (await fetchJson(endpoint)) as {
+      value?: Array<Record<string, unknown>>;
+    };
+    const rows = Array.isArray(data?.value) ? data.value : [];
+    const results: RawTraining[] = [];
+    for (const e of rows) {
+      const title = clampString(e.Title, 150);
+      const defaultPath = clampString(e.ItemDefaultUrl, 250);
+      const url = sanitizeHttpUrl(
+        defaultPath.startsWith('http')
+          ? defaultPath
+          : defaultPath
+            ? `https://www.who.int/news-room/events/detail${defaultPath}`
+            : '',
+      );
+      if (!title || !url) continue;
+      const desc = stripHtml(e.Description, 300);
+      const loc = clampString(e.Location, 80);
+      const isOnline =
+        !loc ||
+        /webinar|online|virtual|zoom/i.test(`${title} ${loc} ${desc}`);
+      results.push({
+        title,
+        provider: 'OMS (WHO)',
+        providerUrl: 'https://www.who.int',
+        institution: 'Organisation mondiale de la Santé (OMS)',
+        mode: isOnline ? 'En ligne' : 'Physique',
+        country: isOnline ? 'International' : loc || 'International',
+        location: isOnline ? 'En ligne (Mondial)' : loc || 'Genève / International',
+        domain: 'Santé, Médical & Pharmacie',
+        costLabel: 'Gratuit / Ouvert',
+        isFree: true,
+        level: 'Professionnels de santé & public',
+        language: 'EN',
+        startAtMs: parseDateMs(e.EventStart),
+        deadlineAtMs: parseDateMs(e.EventEnd),
+        certification: false,
+        summary:
+          desc ||
+          `Session officielle, webinaire ou événement de formation organisé par l’Organisation mondiale de la Santé (OMS).`,
+        url,
+        rawText: normalizeText(`oms who organisation mondiale sante ${title} ${desc} ${loc} humanitaire medical`),
+      });
+    }
+    return results;
+  });
+}
+
+async function loadLanguageCourses(): Promise<RawTraining[]> {
+  return cachedFetch('language_courses_all', async () => {
+    const [funRes, psRes] = await Promise.allSettled([
+      fetchJson('https://www.fun-mooc.fr/api/v1.0/courses/?limit=30&query=langue'),
+      fetchJson(
+        'https://data.enseignementsup-recherche.gouv.fr/api/explore/v2.1/catalog/datasets/fr-esr-cartographie_formations_parcoursup/records?limit=30&refine=annee%3A2024&where=' +
+          encodeURIComponent('search(nm, "Anglais") OR search(nm, "Espagnol") OR search(nm, "Allemand") OR search(nm, "Langues")'),
+      ),
+    ]);
+    const results: RawTraining[] = [];
+
+    if (funRes.status === 'fulfilled') {
+      const data = funRes.value as {objects?: Array<Record<string, unknown>>};
+      for (const c of Array.isArray(data?.objects) ? data.objects : []) {
+        const title = clampString(c.title, 150);
+        const absUrl = clampString(c.absolute_url, 250);
+        const url = sanitizeHttpUrl(
+          absUrl.startsWith('http') ? absUrl : absUrl ? `https://www.fun-mooc.fr${absUrl}` : '',
+        );
+        if (!title || !url) continue;
+        const org = clampString(c.organization_highlighted, 100) || 'INALCO / Université partenaire';
+        const duration = clampString(c.duration, 40);
+        results.push({
+          title,
+          provider: 'Langues (FUN-MOOC)',
+          providerUrl: 'https://www.fun-mooc.fr/fr/cours/?query=langue',
+          institution: org,
+          mode: 'En ligne',
+          country: 'International',
+          location: 'En ligne (Francophone)',
+          domain: 'Éducation, Recherche & Formation',
+          duration: duration || undefined,
+          costLabel: 'Gratuit',
+          isFree: true,
+          level: 'Débutant / Tous niveaux',
+          language: 'FR / Multilingue',
+          startAtMs: null,
+          deadlineAtMs: null,
+          certification: true,
+          summary: `Formation de langue en ligne proposée par ${org} : ${title}.`,
+          url,
+          rawText: normalizeText(`langue langues anglais francais arabe chinois espagnol allemand moore malgache turc tcheque ${title} ${org}`),
+        });
+      }
+    }
+
+    if (psRes.status === 'fulfilled') {
+      const data = psRes.value as {results?: Array<Record<string, unknown>>};
+      for (const r of Array.isArray(data?.results) ? data.results : []) {
+        const nmArr = Array.isArray(r.nm) ? (r.nm as string[]) : [];
+        const tfArr = Array.isArray(r.tf) ? (r.tf as string[]) : [];
+        const title = clampString(nmArr[0], 150);
+        const url = sanitizeHttpUrl(r.fiche || r.etab_url);
+        if (!title || !url) continue;
+        const inst = clampString(r.etab_nom, 110) || 'Université';
+        const city = clampString(r.commune, 60);
+        const dept = clampString(r.departement, 60);
+        const country = clampString(r.pays, 50) || 'France';
+        const locLabel = [city, dept].filter(Boolean).join(', ') || country;
+        results.push({
+          title,
+          provider: 'Langues (Universités)',
+          providerUrl: 'https://www.parcoursup.gouv.fr',
+          institution: inst,
+          mode: 'Physique',
+          country,
+          location: locLabel,
+          domain: 'Éducation, Recherche & Formation',
+          costLabel: 'Public / Frais nationaux',
+          isFree: true,
+          level: clampString(tfArr[0], 50) || 'Licence',
+          language: 'FR / Multilingue',
+          startAtMs: null,
+          deadlineAtMs: null,
+          certification: true,
+          summary: `Diplôme universitaire de langues dispensé en présentiel par ${inst} (${locLabel}, ${country}).`,
+          url,
+          rawText: normalizeText(`langue langues anglais espagnol allemand arabe chinois lea llcer ${title} ${inst} ${locLabel} ${country}`),
+        });
+      }
+    }
+
     return results;
   });
 }
@@ -692,6 +1165,23 @@ export async function searchPublicTrainings(
   const costFilter = input.cost || 'Toutes';
 
   const loaders: Array<{name: string; url: string; run: () => Promise<RawTraining[]>}> = [
+    {name: 'MSF Academy', url: 'https://academy.msf.org/fr/', run: () => loadMsfAcademy()},
+    {
+      name: 'Croix-Rouge française',
+      url: 'https://www.croix-rouge.fr/formations',
+      run: () => loadCroixRouge(),
+    },
+    {
+      name: 'Institut Bioforce',
+      url: 'https://www.bioforce.org',
+      run: () => loadBioforce(),
+    },
+    {name: 'OMS (WHO)', url: 'https://www.who.int', run: () => loadWhoEvents()},
+    {
+      name: 'Formations en langues',
+      url: 'https://www.fun-mooc.fr/fr/cours/?query=langue',
+      run: () => loadLanguageCourses(),
+    },
     {name: 'FUN-MOOC', url: 'https://www.fun-mooc.fr', run: () => loadFunMooc(q)},
     {
       name: 'Intercarif-Oref',
@@ -708,7 +1198,7 @@ export async function searchPublicTrainings(
       url: 'https://learn.mit.edu',
       run: () => loadMitOpen(q, modeFilter === 'Physique'),
     },
-    {name: 'Coursera', url: 'https://www.coursera.org', run: () => loadCoursera(q)},
+    {name: 'Coursera', url: 'https://www.coursera.org', run: () => loadCoursera()},
     {
       name: 'Microsoft Learn',
       url: 'https://learn.microsoft.com/fr-fr/training/',

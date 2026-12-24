@@ -21,6 +21,7 @@ import type {
   TrainingSortMode,
 } from '../types.ts';
 import {formatFrenchDateTime, getSafeExternalUrl} from '../utils/storage.ts';
+import {locateUserWithFallback} from '../utils/locateUser.ts';
 import {TRAINING_PORTALS} from '../utils/trainingPlatforms.ts';
 
 interface TrainingsViewProps {
@@ -89,6 +90,7 @@ export default function TrainingsView({
   const [quickFilter, setQuickFilter] = useState('');
   const [modeTab, setModeTab] = useState<TrainingMode>('Toutes');
   const [countryChip, setCountryChip] = useState<string>('Tous');
+  const [providerFilter, setProviderFilter] = useState<string>('Tous');
   const [sortMode, setSortMode] = useState<TrainingSortMode>('pertinence');
   const [locating, setLocating] = useState(false);
   const [locationNote, setLocationNote] = useState<string | null>(null);
@@ -98,55 +100,51 @@ export default function TrainingsView({
     e.preventDefault();
     setModeTab(criteria.mode);
     setCountryChip('Tous');
+    setProviderFilter('Tous');
     void onSearch(criteria);
   };
 
-  const handleLocateMe = () => {
-    if (!navigator.geolocation) {
-      setLocationError('La géolocalisation n’est pas disponible sur ce navigateur.');
-      return;
-    }
+  const handleQuickTopic = (topic: string) => {
+    const next: TrainingSearchCriteria = {
+      ...criteria,
+      query: topic,
+      mode: 'Toutes',
+      country: 'Tous',
+      location: '',
+      sector: 'Tous',
+    };
+    onChangeCriteria(next);
+    setModeTab('Toutes');
+    setCountryChip('Tous');
+    setProviderFilter('Tous');
+    void onSearch(next);
+  };
+
+  const handleLocateMe = async () => {
     setLocating(true);
     setLocationError(null);
     setLocationNote(null);
-
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        try {
-          const response = await fetch('/api/location/reverse', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-              lat: pos.coords.latitude,
-              lon: pos.coords.longitude,
-            }),
-          });
-          const data = await response.json();
-          if (!response.ok) {
-            throw new Error(data?.error || 'Impossible de détecter votre ville.');
-          }
-          const city = typeof data.city === 'string' ? data.city : '';
-          const country = typeof data.country === 'string' ? data.country : '';
-          onChangeCriteria({
-            ...criteria,
-            location: city || data.label || '',
-            country: country || criteria.country,
-          });
-          setLocationNote(`Position détectée : ${data.label}`);
-        } catch (err) {
-          setLocationError(
-            err instanceof Error ? err.message : 'Erreur lors de la détection du lieu.',
-          );
-        } finally {
-          setLocating(false);
-        }
-      },
-      () => {
-        setLocating(false);
-        setLocationError('Autorisation refusée ou position indisponible.');
-      },
-      {enableHighAccuracy: false, timeout: 8000},
-    );
+    try {
+      const located = await locateUserWithFallback();
+      onChangeCriteria({
+        ...criteria,
+        location: located.city || located.label,
+        country: located.country || criteria.country,
+      });
+      setLocationNote(
+        located.source === 'gps'
+          ? `Position GPS détectée : ${located.label}`
+          : `Position approximative détectée via votre réseau : ${located.label} (modifiable)`,
+      );
+    } catch (err) {
+      setLocationError(
+        err instanceof Error
+          ? err.message
+          : 'Position indisponible. Saisissez votre ville manuellement.',
+      );
+    } finally {
+      setLocating(false);
+    }
   };
 
   const stats = useMemo(() => {
@@ -154,11 +152,16 @@ export default function TrainingsView({
     const physical = trainings.filter((t) => t.mode === 'Physique').length;
     const hybrid = trainings.filter((t) => t.mode === 'Hybride').length;
     const countries = new Map<string, number>();
+    const providers = new Map<string, number>();
     for (const t of trainings) {
       countries.set(t.country, (countries.get(t.country) ?? 0) + 1);
+      providers.set(t.provider, (providers.get(t.provider) ?? 0) + 1);
     }
     const sortedCountries = Array.from(countries.entries()).sort((a, b) => b[1] - a[1]);
-    return {online, physical, hybrid, sortedCountries};
+    const sortedProviders = Array.from(providers.entries()).sort((a, b) =>
+      a[0].localeCompare(b[0], 'fr'),
+    );
+    return {online, physical, hybrid, sortedCountries, sortedProviders};
   }, [trainings]);
 
   const filteredTrainings = useMemo(() => {
@@ -166,6 +169,7 @@ export default function TrainingsView({
     const list = trainings.filter((t) => {
       if (modeTab !== 'Toutes' && t.mode !== modeTab) return false;
       if (countryChip !== 'Tous' && t.country !== countryChip) return false;
+      if (providerFilter !== 'Tous' && t.provider !== providerFilter) return false;
       if (!q) return true;
       return (
         t.title.toLowerCase().includes(q) ||
@@ -190,7 +194,7 @@ export default function TrainingsView({
       sorted.sort((a, b) => (b.startDate ? 1 : 0) - (a.startDate ? 1 : 0));
     }
     return sorted;
-  }, [trainings, modeTab, countryChip, quickFilter, sortMode]);
+  }, [trainings, modeTab, countryChip, providerFilter, quickFilter, sortMode]);
 
   return (
     <div className="space-y-8">
@@ -202,10 +206,11 @@ export default function TrainingsView({
           <h2 className="font-display text-xl sm:text-2xl font-semibold text-slate-900">
             Trouvez des formations vérifiées dans tous les domaines
           </h2>
-          <p className="mt-1.5 text-sm text-slate-600 max-w-2xl">
-            Parcourez en direct les catalogues officiels de FUN-MOOC, Intercarif-Oref, Parcoursup,
-            MIT Open Learning, Coursera et Microsoft Learn, puis filtrez par format (en ligne ou
-            physique), pays et ville.
+          <p className="mt-1.5 text-sm text-slate-600 max-w-3xl">
+            Parcourez en direct les catalogues officiels de <strong>MSF Academy</strong>,{' '}
+            <strong>Croix-Rouge française</strong>, <strong>Institut Bioforce</strong>,{' '}
+            <strong>OMS</strong>, FUN-MOOC, Intercarif-Oref, Parcoursup, MIT Open Learning, Coursera
+            et Microsoft Learn — en ligne ou en présentiel, par pays et par ville.
           </p>
         </div>
 
@@ -384,6 +389,28 @@ export default function TrainingsView({
               </button>
             </div>
           </div>
+
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2 text-xs text-slate-500">
+            <span>Accès rapide :</span>
+            {[
+              {label: 'Langues (Anglais, Arabe, Chinois…)', query: 'Langue'},
+              {label: 'Médecins Sans Frontières', query: 'MSF'},
+              {label: 'Croix-Rouge / Secourisme', query: 'Croix-Rouge'},
+              {label: 'Humanitaire (Bioforce)', query: 'Humanitaire'},
+              {label: 'Santé & OMS', query: 'OMS'},
+              {label: 'Informatique & IA', query: 'Informatique'},
+              {label: 'Comptabilité & Finance', query: 'Finance'},
+            ].map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => handleQuickTopic(item.query)}
+                className="text-slate-700 hover:text-blue-700 underline decoration-slate-300 underline-offset-4 hover:decoration-blue-700 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
         </form>
       </section>
 
@@ -518,6 +545,19 @@ export default function TrainingsView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={providerFilter}
+                onChange={(e) => setProviderFilter(e.target.value)}
+                aria-label="Filtrer par organisme"
+                className="h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
+              >
+                <option value="Tous">Tous les organismes</option>
+                {stats.sortedProviders.map(([provider, count]) => (
+                  <option key={provider} value={provider}>
+                    {provider} ({count})
+                  </option>
+                ))}
+              </select>
               <input
                 type="text"
                 value={quickFilter}
@@ -550,6 +590,7 @@ export default function TrainingsView({
                 onClick={() => {
                   setModeTab('Toutes');
                   setCountryChip('Tous');
+                  setProviderFilter('Tous');
                   setQuickFilter('');
                 }}
                 className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"

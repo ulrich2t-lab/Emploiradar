@@ -1,5 +1,6 @@
-import {Bell, BookmarkCheck, Compass, GraduationCap, UserRound, X} from 'lucide-react';
+import {Bell, BookmarkCheck, Compass, ExternalLink, GraduationCap, UserRound, X} from 'lucide-react';
 import type {NavSection} from '../types.ts';
+import {useLanguage} from '../i18n/LanguageContext.tsx';
 
 interface SidebarProps {
   activeSection: NavSection;
@@ -13,14 +14,13 @@ interface SidebarProps {
 
 const NAV_ITEMS: Array<{
   id: NavSection;
-  label: string;
   icon: typeof Compass;
 }> = [
-  {id: 'search', label: 'Recherche', icon: Compass},
-  {id: 'trainings', label: 'Formations', icon: GraduationCap},
-  {id: 'alerts', label: 'Alertes', icon: Bell},
-  {id: 'applications', label: 'Candidatures', icon: BookmarkCheck},
-  {id: 'profile', label: 'Mon profil', icon: UserRound},
+  {id: 'search', icon: Compass},
+  {id: 'trainings', icon: GraduationCap},
+  {id: 'alerts', icon: Bell},
+  {id: 'applications', icon: BookmarkCheck},
+  {id: 'profile', icon: UserRound},
 ];
 
 export default function Sidebar({
@@ -32,10 +32,24 @@ export default function Sidebar({
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
+  const {t} = useLanguage();
   const handlePick = (section: NavSection) => {
     onSelect(section);
     onCloseMobile();
   };
+
+  const navLabels: Record<NavSection, string> = {
+    search: t.navSearch,
+    trainings: t.navTrainings,
+    alerts: t.navAlerts,
+    applications: t.navApplications,
+    profile: t.navProfile,
+  };
+
+  const googleTranslateUrl =
+    typeof window !== 'undefined'
+      ? `https://translate.google.com/translate?sl=auto&tl=en&u=${encodeURIComponent(window.location.href)}`
+      : 'https://translate.google.com/';
 
   const navContent = (
     <div className="flex h-full flex-col bg-[#f7f8fa] border-r border-slate-200">
@@ -51,7 +65,7 @@ export default function Sidebar({
           type="button"
           onClick={onCloseMobile}
           className="lg:hidden p-2 -mr-2 text-slate-500 hover:text-slate-900 rounded-md"
-          aria-label="Fermer le menu"
+          aria-label={t.closeMenu}
         >
           <X className="h-5 w-5" />
         </button>
@@ -63,7 +77,7 @@ export default function Sidebar({
           const isActive = activeSection === item.id;
           let countLabel: string | null = null;
           if (item.id === 'alerts' && alertCount > 0) {
-            countLabel = newAlertHits > 0 ? `${newAlertHits} nouv.` : String(alertCount);
+            countLabel = newAlertHits > 0 ? `${newAlertHits} ${t.newCountSuffix}` : String(alertCount);
           } else if (item.id === 'applications' && applicationCount > 0) {
             countLabel = String(applicationCount);
           }
@@ -86,7 +100,7 @@ export default function Sidebar({
                     isActive ? 'text-blue-700' : 'text-slate-500'
                   }`}
                 />
-                <span className="truncate">{item.label}</span>
+                <span className="truncate">{navLabels[item.id]}</span>
               </span>
               {countLabel && (
                 <span
@@ -104,15 +118,24 @@ export default function Sidebar({
         })}
       </nav>
 
-      <div className="px-6 py-5 border-t border-slate-200 text-xs leading-relaxed text-slate-500">
-        Les alertes, votre profil et vos candidatures sont enregistrés localement sur cet appareil.
+      <div className="px-6 py-5 border-t border-slate-200 text-xs leading-relaxed text-slate-500 space-y-3">
+        <p>{t.localStorageNote}</p>
+        <a
+          href={googleTranslateUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 text-blue-700 hover:text-blue-800 hover:underline font-medium"
+        >
+          <span>{t.moreLanguages}</span>
+          <ExternalLink className="h-3 w-3 shrink-0" />
+        </a>
       </div>
     </div>
   );
 
   return (
     <>
-      <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:block lg:w-64">
+      <aside className="hidden lg:fixed lg:inset-y-0 lg:start-0 lg:z-30 lg:block lg:w-64">
         {navContent}
       </aside>
 
