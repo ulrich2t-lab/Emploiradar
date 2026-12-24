@@ -5,6 +5,7 @@ import path from 'path';
 import {fileURLToPath} from 'url';
 import {GoogleGenAI} from '@google/genai';
 import {searchPublicJobBoards} from './serverJobSources.ts';
+import {searchPublicTrainings, type TrainingSearchOutput} from './serverTrainingSources.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -224,6 +225,7 @@ interface CachedSearchEntry {
 const SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
 const GEMINI_COOLDOWN_MS = 15 * 60 * 1000;
 const searchCache = new Map<string, CachedSearchEntry>();
+const trainingCache = new Map<string, {expiresAt: number; payload: TrainingSearchOutput}>();
 let geminiGroundingCooldownUntil = 0;
 
 function buildSearchCacheKey(parts: Record<string, string | string[]>): string {
@@ -300,6 +302,140 @@ async function startServer() {
     } catch (err) {
       console.warn('Reverse geocode warning:', formatLogError(err));
       res.status(502).json({error: 'Service de géolocalisation temporairement indisponible.'});
+    }
+  });
+
+  app.get('/api/trainings/featured', async (_req: Request, res: Response) => {
+    try {
+      const cacheKey = '__featured_trainings_v1__';
+      const cached = trainingCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        res.json(cached.payload);
+        return;
+      }
+
+      const payload = await searchPublicTrainings({
+        query: '',
+        mode: 'Toutes',
+        country: 'Tous',
+        location: '',
+        sector: 'Tous',
+        cost: 'Toutes',
+      });
+
+      if (payload.trainings.length > 0) {
+        trainingCache.set(cacheKey, {
+          expiresAt: Date.now() + 10 * 60 * 1000,
+          payload,
+        });
+      }
+
+      res.json(payload);
+    } catch (err) {
+      console.warn('Featured trainings warning:', formatLogError(err));
+      res.status(502).json({
+        error: 'Impossible de charger les formations disponibles pour le moment.',
+      });
+    }
+  });
+
+  app.post('/api/trainings/search', async (req: Request, res: Response) => {
+    try {
+      const query = clampString(req.body?.query, 120);
+      const mode = clampString(req.body?.mode, 30) || 'Toutes';
+      const country = clampString(req.body?.country, 60) || 'Tous';
+      const location = clampString(req.body?.location, 80);
+      const sector = clampString(req.body?.sector, 60) || 'Tous';
+      const cost = clampString(req.body?.cost, 30) || 'Toutes';
+
+      const cacheKey = JSON.stringify({
+        query: query.toLowerCase(),
+        mode,
+        country: country.toLowerCase(),
+        location: location.toLowerCase(),
+        sector,
+        cost,
+      });
+
+      const cached = trainingCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        res.json(cached.payload);
+        return;
+      }
+
+      const payload = await searchPublicTrainings({
+        query,
+        mode,
+        country,
+        location,
+        sector,
+        cost,
+      });
+
+      if (payload.trainings.length > 0) {
+        if (trainingCache.size > 40) {
+          const oldest = trainingCache.keys().next().value;
+          if (oldest) trainingCache.delete(oldest);
+        }
+        trainingCache.set(cacheKey, {
+          expiresAt: Date.now() + 10 * 60 * 1000,
+          payload,
+        });
+      }
+
+      res.json(payload);
+    } catch (err) {
+      console.warn('Training search warning:', formatLogError(err));
+      res.status(502).json({
+        error: 'Impossible de rechercher des formations pour le moment.',
+      });
+    }
+  });
+
+  app.get('/api/jobs/featured', async (_req: Request, res: Response) => {
+    try {
+      const cacheKey = '__featured_worldwide_v1__';
+      const cached = searchCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        res.json(cached.payload);
+        return;
+      }
+
+      const publicResult = await searchPublicJobBoards({
+        role: '',
+        location: '',
+        contract: 'Tous',
+        workMode: 'Tous',
+        experience: 'Tous',
+        keywords: '',
+        region: 'Toutes',
+        sector: 'Tous',
+        radius: 'International',
+        postedWithin: '30j',
+        salaryMin: '',
+        platforms: [],
+      });
+
+      const payload = {
+        jobs: publicResult.jobs,
+        sources: publicResult.sources,
+        summary: publicResult.summary,
+        searchedAt: publicResult.searchedAt,
+      };
+
+      if (payload.jobs.length > 0) {
+        searchCache.set(cacheKey, {
+          expiresAt: Date.now() + 5 * 60 * 1000,
+          payload,
+        });
+      }
+
+      res.json(payload);
+    } catch (err) {
+      console.warn('Featured jobs warning:', formatLogError(err));
+      res.status(502).json({
+        error: 'Impossible de charger les offres à la une pour le moment.',
+      });
     }
   });
 

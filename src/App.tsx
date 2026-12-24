@@ -6,6 +6,7 @@ import ApplicationsView from './components/ApplicationsView.tsx';
 import ProfileView from './components/ProfileView.tsx';
 import SearchView from './components/SearchView.tsx';
 import Sidebar from './components/Sidebar.tsx';
+import TrainingsView from './components/TrainingsView.tsx';
 import type {
   ApplicationStatus,
   AutoCheckInterval,
@@ -17,6 +18,9 @@ import type {
   SearchResponse,
   SourceLink,
   TrackedApplication,
+  TrainingListing,
+  TrainingSearchCriteria,
+  TrainingSearchResponse,
 } from './types.ts';
 import {
   getJobDedupeKey,
@@ -33,9 +37,19 @@ import {getPlatformsForRegion} from './utils/platforms.ts';
 
 const SECTION_TITLES: Record<NavSection, string> = {
   search: 'Recherche d’emploi',
+  trainings: 'Formations disponibles',
   alerts: 'Alertes automatiques',
   applications: 'Suivi des candidatures',
   profile: 'Mon profil',
+};
+
+const EMPTY_TRAINING_CRITERIA: TrainingSearchCriteria = {
+  query: '',
+  mode: 'Toutes',
+  country: 'Tous',
+  location: '',
+  sector: 'Tous',
+  cost: 'Toutes',
 };
 
 const EMPTY_CRITERIA: SearchCriteria = {
@@ -67,6 +81,39 @@ async function fetchJobsFromServer(criteria: SearchCriteria): Promise<SearchResp
   return data as SearchResponse;
 }
 
+async function fetchFeaturedJobs(): Promise<SearchResponse> {
+  const response = await fetch('/api/jobs/featured');
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data?.error || 'Impossible de charger les offres récentes.');
+  }
+  return data as SearchResponse;
+}
+
+async function fetchFeaturedTrainings(): Promise<TrainingSearchResponse> {
+  const response = await fetch('/api/trainings/featured');
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data?.error || 'Impossible de charger les formations disponibles.');
+  }
+  return data as TrainingSearchResponse;
+}
+
+async function fetchTrainingsFromServer(
+  criteria: TrainingSearchCriteria,
+): Promise<TrainingSearchResponse> {
+  const response = await fetch('/api/trainings/search', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(criteria),
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data?.error || 'Impossible de rechercher des formations.');
+  }
+  return data as TrainingSearchResponse;
+}
+
 export default function App() {
   const [section, setSection] = useState<NavSection>('search');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -92,6 +139,16 @@ export default function App() {
   const [sources, setSources] = useState<SourceLink[]>([]);
   const [summary, setSummary] = useState('');
   const [searchedAt, setSearchedAt] = useState<string | null>(null);
+
+  const [trainingCriteria, setTrainingCriteria] =
+    useState<TrainingSearchCriteria>(EMPTY_TRAINING_CRITERIA);
+  const [trainingLoading, setTrainingLoading] = useState(false);
+  const [trainingError, setTrainingError] = useState<string | null>(null);
+  const [trainings, setTrainings] = useState<TrainingListing[]>([]);
+  const [trainingSources, setTrainingSources] = useState<SourceLink[]>([]);
+  const [trainingSummary, setTrainingSummary] = useState('');
+  const [trainingSearchedAt, setTrainingSearchedAt] = useState<string | null>(null);
+  const trainingsLoadedRef = useRef(false);
 
   const [runningAlertIds, setRunningAlertIds] = useState<Set<string>>(new Set());
   const [alertModalOpen, setAlertModalOpen] = useState(false);
@@ -166,26 +223,99 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let restored = false;
     try {
       const raw = localStorage.getItem('capemploi_last_search_v1');
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as {
-        criteria?: SearchCriteria;
-        data?: SearchResponse;
-      };
-      if (parsed?.data && Array.isArray(parsed.data.jobs) && parsed.data.searchedAt) {
-        if (parsed.criteria) {
-          setCriteria((prev) => ({...prev, ...parsed.criteria}));
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          criteria?: SearchCriteria;
+          data?: SearchResponse;
+        };
+        if (
+          parsed?.data &&
+          Array.isArray(parsed.data.jobs) &&
+          parsed.data.jobs.length > 0 &&
+          parsed.data.searchedAt
+        ) {
+          if (parsed.criteria) {
+            setCriteria((prev) => ({...prev, ...parsed.criteria}));
+          }
+          setJobs(parsed.data.jobs);
+          setSources(parsed.data.sources ?? []);
+          setSummary(parsed.data.summary ?? '');
+          setSearchedAt(parsed.data.searchedAt);
+          restored = true;
         }
-        setJobs(parsed.data.jobs);
-        setSources(parsed.data.sources ?? []);
-        setSummary(parsed.data.summary ?? '');
-        setSearchedAt(parsed.data.searchedAt);
       }
     } catch {
       // ignore invalid saved state
     }
+
+    if (restored) return;
+
+    let cancelled = false;
+    setSearchLoading(true);
+    setSearchError(null);
+    void fetchFeaturedJobs()
+      .then((data) => {
+        if (cancelled) return;
+        setJobs(data.jobs);
+        setSources(data.sources);
+        setSummary(data.summary);
+        setSearchedAt(data.searchedAt);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        // Keep home screen usable with direct platform links even if upstream feeds fail
+      })
+      .finally(() => {
+        if (!cancelled) setSearchLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  const handleTrainingSearch = useCallback(async (nextCriteria: TrainingSearchCriteria) => {
+    setTrainingLoading(true);
+    setTrainingError(null);
+    try {
+      const data = await fetchTrainingsFromServer(nextCriteria);
+      setTrainings(data.trainings);
+      setTrainingSources(data.sources);
+      setTrainingSummary(data.summary);
+      setTrainingSearchedAt(data.searchedAt);
+      trainingsLoadedRef.current = true;
+    } catch (err) {
+      setTrainingError(
+        err instanceof Error ? err.message : 'Erreur lors de la recherche de formations.',
+      );
+    } finally {
+      setTrainingLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (section !== 'trainings' || trainingsLoadedRef.current) return;
+    trainingsLoadedRef.current = true;
+    setTrainingLoading(true);
+    setTrainingError(null);
+    void fetchFeaturedTrainings()
+      .then((data) => {
+        setTrainings(data.trainings);
+        setTrainingSources(data.sources);
+        setTrainingSummary(data.summary);
+        setTrainingSearchedAt(data.searchedAt);
+      })
+      .catch((err) => {
+        trainingsLoadedRef.current = false;
+        setTrainingError(
+          err instanceof Error ? err.message : 'Impossible de charger les formations.',
+        );
+      })
+      .finally(() => setTrainingLoading(false));
+  }, [section]);
 
   const handleToggleSaveJob = useCallback((job: JobListing) => {
     const key = getJobDedupeKey(job);
@@ -393,6 +523,20 @@ export default function App() {
               onCreateAlertFromCriteria={(c) => openNewAlertModal(c)}
               profile={profile}
               onOpenProfile={() => setSection('profile')}
+            />
+          )}
+
+          {section === 'trainings' && (
+            <TrainingsView
+              criteria={trainingCriteria}
+              onChangeCriteria={setTrainingCriteria}
+              onSearch={handleTrainingSearch}
+              loading={trainingLoading}
+              error={trainingError}
+              trainings={trainings}
+              sources={trainingSources}
+              summary={trainingSummary}
+              searchedAt={trainingSearchedAt}
             />
           )}
 

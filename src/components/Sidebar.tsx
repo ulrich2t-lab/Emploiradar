@@ -1,4 +1,4 @@
-import {Bell, BookmarkCheck, Compass, UserRound, X} from 'lucide-react';
+import {Bell, BookmarkCheck, Compass, GraduationCap, UserRound, X} from 'lucide-react';
 import type {NavSection} from '../types.ts';
 
 interface SidebarProps {
@@ -17,6 +17,7 @@ const NAV_ITEMS: Array<{
   icon: typeof Compass;
 }> = [
   {id: 'search', label: 'Recherche', icon: Compass},
+  {id: 'trainings', label: 'Formations', icon: GraduationCap},
   {id: 'alerts', label: 'Alertes', icon: Bell},
   {id: 'applications', label: 'Candidatures', icon: BookmarkCheck},
   {id: 'profile', label: 'Mon profil', icon: UserRound},

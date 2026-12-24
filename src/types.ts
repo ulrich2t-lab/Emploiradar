@@ -1,4 +1,4 @@
-export type NavSection = 'search' | 'alerts' | 'applications' | 'profile';
+export type NavSection = 'search' | 'trainings' | 'alerts' | 'applications' | 'profile';
 
 export type ContractFilter =
   | 'Tous'
@@ -141,3 +141,46 @@ export interface CandidateProfile {
 }
 
 export type AutoCheckInterval = 'manual' | '15' | '30' | '60';
+
+export type TrainingMode = 'Toutes' | 'En ligne' | 'Physique' | 'Hybride';
+
+export type TrainingCostFilter = 'Toutes' | 'Gratuite' | 'Payante';
+
+export type TrainingSortMode = 'pertinence' | 'mode' | 'pays' | 'recent';
+
+export interface TrainingSearchCriteria {
+  query: string;
+  mode: TrainingMode;
+  country: string;
+  location: string;
+  sector: SectorFilter;
+  cost: TrainingCostFilter;
+}
+
+export interface TrainingListing {
+  id: string;
+  title: string;
+  provider: string;
+  institution: string;
+  mode: 'En ligne' | 'Physique' | 'Hybride';
+  country: string;
+  location: string;
+  domain: string;
+  duration?: string;
+  costLabel?: string;
+  isFree?: boolean;
+  level?: string;
+  language?: string;
+  startDate?: string;
+  deadline?: string;
+  certification?: boolean;
+  summary: string;
+  url: string;
+}
+
+export interface TrainingSearchResponse {
+  trainings: TrainingListing[];
+  sources: SourceLink[];
+  summary: string;
+  searchedAt: string;
+}
