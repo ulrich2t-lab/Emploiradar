@@ -13,6 +13,8 @@ interface LanguageContextValue {
   setLang: (code: AppLanguageCode) => void;
   t: UiStrings;
   dir: 'ltr' | 'rtl';
+  translating: boolean;
+  setTranslating: (value: boolean) => void;
 }
 
 const LanguageContext = createContext<LanguageContextValue>({
@@ -20,6 +22,8 @@ const LanguageContext = createContext<LanguageContextValue>({
   setLang: () => {},
   t: TRANSLATIONS.fr,
   dir: 'ltr',
+  translating: false,
+  setTranslating: () => {},
 });
 
 function loadInitialLanguage(): AppLanguageCode {
@@ -34,6 +38,7 @@ function loadInitialLanguage(): AppLanguageCode {
 
 export function LanguageProvider({children}: {children: ReactNode}) {
   const [lang, setLangState] = useState<AppLanguageCode>(() => loadInitialLanguage());
+  const [translating, setTranslating] = useState(false);
 
   const currentMeta =
     SUPPORTED_LANGUAGES.find((l) => l.code === lang) ?? SUPPORTED_LANGUAGES[0];
@@ -61,6 +66,8 @@ export function LanguageProvider({children}: {children: ReactNode}) {
         setLang,
         t: TRANSLATIONS[lang],
         dir: currentMeta.dir,
+        translating,
+        setTranslating,
       }}
     >
       {children}

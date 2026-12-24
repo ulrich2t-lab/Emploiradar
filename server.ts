@@ -226,7 +226,103 @@ const SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
 const GEMINI_COOLDOWN_MS = 15 * 60 * 1000;
 const searchCache = new Map<string, CachedSearchEntry>();
 const trainingCache = new Map<string, {expiresAt: number; payload: TrainingSearchOutput}>();
+const translationCache = new Map<string, string>();
 let geminiGroundingCooldownUntil = 0;
+
+const ALLOWED_TRANSLATE_LANGS: Record<string, string> = {
+  fr: 'fr',
+  en: 'en',
+  es: 'es',
+  pt: 'pt',
+  ar: 'ar',
+  de: 'de',
+  it: 'it',
+  zh: 'zh-CN',
+  ru: 'ru',
+  hi: 'hi',
+  tr: 'tr',
+  sw: 'sw',
+};
+
+function detectTextSourceLang(text: string): 'fr' | 'en' {
+  if (/[éèêëàâîïôùûüçœÉÈÊÀÂÎÏÔÙÛÇŒ]/.test(text)) {
+    return 'fr';
+  }
+  const lower = ` ${text.toLowerCase()} `;
+  let frScore = 0;
+  let enScore = 0;
+  const frWords = [
+    ' le ', ' la ', ' les ', ' des ', ' une ', ' un ', ' et ', ' est ', ' pour ', ' dans ',
+    ' avec ', ' sur ', ' par ', ' votre ', ' vos ', ' vous ', ' nous ', ' cette ', ' tous ',
+    ' offres ', ' offre ', ' emploi ', ' poste ', ' recherche ', ' formation ', ' formations ',
+    ' en ligne ', ' presentiel ', ' physique ', ' gratuit ', ' gratuite ', ' filtre ', ' filtrer ',
+    ' trier ', ' pays ', ' ville ', ' plateforme ', ' plateformes ', ' alerte ', ' alertes ',
+    ' candidature ', ' candidatures ', ' profil ', ' sante ', ' humanitaire ', ' secourisme ',
+    ' langue ', ' langues ', ' teletravail ', ' hybride ', ' resultat ', ' resultats ',
+  ];
+  const enWords = [
+    ' the ', ' and ', ' for ', ' with ', ' from ', ' that ', ' this ', ' your ', ' our ', ' will ',
+    ' are ', ' have ', ' senior ', ' junior ', ' developer ', ' engineer ', ' software ', ' manager ',
+    ' remote ', ' worldwide ', ' anywhere ', ' full-time ', ' full time ', ' part-time ', ' hiring ',
+    ' experience ', ' team ', ' build ', ' design ', ' product ', ' marketing ', ' sales ', ' data ',
+    ' analyst ', ' support ', ' customer ', ' company ', ' role ', ' job ', ' jobs ', ' course ',
+    ' learn ', ' training ', ' health ', ' global ', ' apply ', ' skills ', ' looking ', ' years ',
+  ];
+  for (const w of frWords) if (lower.includes(w)) frScore += 1;
+  for (const w of enWords) if (lower.includes(w)) enScore += 1;
+  if (frScore > enScore) return 'fr';
+  if (enScore > frScore) return 'en';
+  return 'fr';
+}
+
+function decodeBasicEntities(str: string): string {
+  return str
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>');
+}
+
+async function translateSingleMyMemory(text: string, targetCode: string): Promise<string> {
+  const cleaned = text.trim();
+  if (!cleaned) return text;
+  const source = detectTextSourceLang(cleaned);
+  const targetBase = targetCode.split('-')[0].toLowerCase();
+  if (source === targetBase) return text;
+
+  const cacheKey = `${targetCode}|${cleaned}`;
+  const cached = translationCache.get(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(cleaned.slice(0, 480))}&langpair=${encodeURIComponent(`${source}|${targetCode}`)}`;
+    const upstream = await fetch(url, {
+      headers: {'User-Agent': 'EmploiRadar/1.0 (+https://emploiradar.app)'},
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!upstream.ok) return text;
+    const data = (await upstream.json()) as {
+      responseStatus?: number;
+      quotaFinished?: boolean;
+      responseData?: {translatedText?: string};
+    };
+    if (data?.quotaFinished || data?.responseStatus !== 200) return text;
+    const translatedRaw = data?.responseData?.translatedText;
+    if (typeof translatedRaw !== 'string' || !translatedRaw.trim()) return text;
+    if (translatedRaw.toUpperCase().includes('MYMEMORY WARNING')) return text;
+
+    const result = decodeBasicEntities(translatedRaw.trim());
+    if (translationCache.size > 3000) {
+      const oldest = translationCache.keys().next().value;
+      if (oldest) translationCache.delete(oldest);
+    }
+    translationCache.set(cacheKey, result);
+    return result;
+  } catch {
+    return text;
+  }
+}
 
 function buildSearchCacheKey(parts: Record<string, string | string[]>): string {
   return JSON.stringify(parts);
@@ -302,6 +398,51 @@ async function startServer() {
     } catch (err) {
       console.warn('Reverse geocode warning:', formatLogError(err));
       res.status(502).json({error: 'Service de géolocalisation temporairement indisponible.'});
+    }
+  });
+
+  app.post('/api/translate/batch', async (req: Request, res: Response) => {
+    try {
+      const rawLang = clampString(req.body?.targetLang, 10).toLowerCase();
+      const targetCode = ALLOWED_TRANSLATE_LANGS[rawLang];
+      if (!targetCode) {
+        res.status(400).json({error: 'Langue cible non prise en charge.'});
+        return;
+      }
+
+      const rawTexts = Array.isArray(req.body?.texts) ? req.body.texts : [];
+      const uniqueTexts: string[] = [];
+      const seen = new Set<string>();
+      for (const item of rawTexts) {
+        if (typeof item !== 'string') continue;
+        const trimmed = item.trim().slice(0, 480);
+        if (!trimmed || trimmed.length < 2 || seen.has(trimmed)) continue;
+        seen.add(trimmed);
+        uniqueTexts.push(trimmed);
+        if (uniqueTexts.length >= 60) break;
+      }
+
+      if (uniqueTexts.length === 0) {
+        res.json({translations: {}});
+        return;
+      }
+
+      const translations: Record<string, string> = {};
+      const concurrency = 6;
+      for (let i = 0; i < uniqueTexts.length; i += concurrency) {
+        const chunk = uniqueTexts.slice(i, i + concurrency);
+        const results = await Promise.all(
+          chunk.map((t) => translateSingleMyMemory(t, targetCode)),
+        );
+        chunk.forEach((orig, idx) => {
+          translations[orig] = results[idx];
+        });
+      }
+
+      res.json({translations});
+    } catch (err) {
+      console.warn('Translate batch warning:', formatLogError(err));
+      res.status(502).json({error: 'Service de traduction temporairement indisponible.'});
     }
   });
 

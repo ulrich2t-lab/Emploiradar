@@ -1,11 +1,14 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Globe, Menu, Plus} from 'lucide-react';
+import {Globe, Loader2, Menu, Plus} from 'lucide-react';
 import {useLanguage} from './i18n/LanguageContext.tsx';
+import PageTranslator from './i18n/PageTranslator.tsx';
 import {SUPPORTED_LANGUAGES, type AppLanguageCode} from './i18n/translations.ts';
 import AlertModal from './components/AlertModal.tsx';
 import AlertsView from './components/AlertsView.tsx';
 import ApplicationsView from './components/ApplicationsView.tsx';
+import OfflineIndicator from './components/OfflineIndicator.tsx';
 import ProfileView from './components/ProfileView.tsx';
+import PWAInstallButton from './components/PWAInstallButton.tsx';
 import SearchView from './components/SearchView.tsx';
 import Sidebar from './components/Sidebar.tsx';
 import TrainingsView from './components/TrainingsView.tsx';
@@ -109,7 +112,7 @@ async function fetchTrainingsFromServer(
 }
 
 export default function App() {
-  const {lang, setLang, t} = useLanguage();
+  const {lang, setLang, t, translating} = useLanguage();
   const [section, setSection] = useState<NavSection>('search');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -500,14 +503,18 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            <div className="relative flex items-center">
-              <Globe className="h-4 w-4 text-slate-500 absolute left-2.5 pointer-events-none" />
+            <div className="relative flex items-center" data-no-translate="true">
+              {translating ? (
+                <Loader2 className="h-4 w-4 text-blue-700 animate-spin absolute start-2.5 pointer-events-none" />
+              ) : (
+                <Globe className="h-4 w-4 text-slate-500 absolute start-2.5 pointer-events-none" />
+              )}
               <select
                 value={lang}
                 onChange={(e) => setLang(e.target.value as AppLanguageCode)}
                 aria-label={t.translateTooltip}
                 title={t.translateTooltip}
-                className="h-9 pl-8 pr-2.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
+                className="h-9 ps-8 pe-2.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
               >
                 {SUPPORTED_LANGUAGES.map((opt) => (
                   <option key={opt.code} value={opt.code}>
@@ -516,6 +523,8 @@ export default function App() {
                 ))}
               </select>
             </div>
+
+            <PWAInstallButton variant="header" />
 
             <button
               type="button"
@@ -613,6 +622,8 @@ export default function App() {
         onClose={() => setAlertModalOpen(false)}
         onSave={handleSaveAlert}
       />
+      <OfflineIndicator />
+      <PageTranslator />
     </div>
   );
 }

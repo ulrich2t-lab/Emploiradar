@@ -1,6 +1,7 @@
 import {Bell, BookmarkCheck, Compass, ExternalLink, GraduationCap, UserRound, X} from 'lucide-react';
 import type {NavSection} from '../types.ts';
 import {useLanguage} from '../i18n/LanguageContext.tsx';
+import PWAInstallButton from './PWAInstallButton.tsx';
 
 interface SidebarProps {
   activeSection: NavSection;
@@ -119,6 +120,7 @@ export default function Sidebar({
       </nav>
 
       <div className="px-6 py-5 border-t border-slate-200 text-xs leading-relaxed text-slate-500 space-y-3">
+        <PWAInstallButton variant="sidebar" />
         <p>{t.localStorageNote}</p>
         <a
           href={googleTranslateUrl}
